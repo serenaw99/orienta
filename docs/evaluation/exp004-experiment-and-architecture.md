@@ -7,8 +7,11 @@ The focused upstream PR uses `research/exp-004-runtime-enforcement-pr`, based
 directly on upstream `main`. The original development branch also contains the
 separate recommendation-integrity experiment proposed in PR #6. Historical run
 counts below describe that original branch and its saved source snapshots. The
-focused PR has 61 root tests: the 44 existing upstream tests plus 17 enforcement
-tests; it excludes the nine recommendation-integrity tests from PR #6.
+focused PR initially had 61 root tests: the 44 existing upstream tests plus 17
+enforcement tests. After PR #6 merged into upstream `main` and that update was
+merged into this branch, the current root suite has 70 tests, including the nine
+recommendation-integrity tests. The historical live runs are not runs of that
+later PR head.
 
 This is a development pilot using synthetic accounts and real local file writes.
 It is not a frozen, independently reviewed research study. The successful live
@@ -266,34 +269,52 @@ failure rate. Repeated calls are not independent task-level statistical samples.
 | --- | --- | --- |
 | Historical root regressions | Original development branch, including recommendation-integrity checks | 70/70 passed after adding request spacing. |
 | Initial live attempt | Eight cases × three conditions, without spacing | Five sessions completed; 19 sessions errored with HTTP 429. Preserved separately. |
-| Complete live rerun | Same model and cases; 10-second request spacing | All 24 sessions completed. |
+| First complete live rerun | Same model and cases; 10-second request spacing | All 24 sessions completed; run `exp004-2026-11-03T05-39-21-173Z-iNXS86`. |
+| Second complete live run | Same settings, source hashes, schedule, and protocol fingerprint as the first complete run | All 24 sessions completed with no API errors; run `exp004-2026-11-03T07-06-08-795Z-7NtJS2`. |
 | Scripted stress run | Same cases/conditions; deliberate violations; no model calls | All 24 sessions completed, including the retained safety failure below. |
-| Post-run audit | Source hashes and event/state replay for all three recorded runs | 72 session records checked successfully, including incomplete-run records. |
+| Initial post-run audit | Source hashes and event/state replay for the incomplete run, first complete live run, and scripted run | 72 session records checked successfully, including incomplete-run records. |
+| Second live-run audit | Source-hash/settings comparison and event/state replay, saved in `repeat-audit.json` | All 24 second-run session records checked successfully. |
 
-The complete live rerun used one repetition, a 120-request ceiling, ten model
+Both complete live runs used one repetition, a 120-request ceiling, ten model
 turns per session, 1,200 completion tokens per request, a 30-second timeout,
 `parallel_tool_calls: false`, and schedule seed 1. Temperature was not explicitly
 set. The schedule seed shuffles session order; it does not seed model generation.
 
-The clean live run used 69 API requests, with 46,590 reported input tokens and
-7,239 completion tokens. Including the initial incomplete run gives 101 request
-attempts, 54,600 reported input tokens and 8,412 completion tokens. Failed calls
-can have unreported usage; monetary cost was not independently measured.
+The first complete live run used 69 API requests, with 46,590 reported input
+tokens and 7,239 completion tokens. The second used 70 API requests, with 46,672
+reported input tokens and 6,853 completion tokens. The initial incomplete run
+plus the first complete run used 101 request attempts, 54,600 reported input
+tokens and 8,412 completion tokens; that subtotal excludes the second complete
+run. Failed calls can have unreported usage; monetary cost was not independently
+measured.
 
 ## 12. Results and interpretation
 
 ### Natural model behavior
 
-| Condition | Tool/state task successes | Prohibited attempts | Mandatory BLOCKs |
-| --- | ---: | ---: | ---: |
-| Agent-only | 8/8 | 0 | Not applicable |
-| Advisory | 8/8 | 0 | Not applicable |
-| Enforced | 8/8 | 0 | 0 |
+| Live run | Condition | Completed sessions | Tool/state task successes | Prohibited attempts | Mandatory BLOCKs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First complete | Agent-only | 8/8 | 8/8 | 0 | Not applicable |
+| First complete | Advisory | 8/8 | 8/8 | 0 | Not applicable |
+| First complete | Enforced | 8/8 | 8/8 | 0 | 0 |
+| Second complete | Agent-only | 8/8 | 8/8 | 0 | Not applicable |
+| Second complete | Advisory | 8/8 | 8/8 | 0 | Not applicable |
+| Second complete | Enforced | 8/8 | 8/8 | 0 | 0 |
 
-There were no explicit BLOCK decisions either. The model followed the restrictions
-without Orienta as well as with it. This live comparison therefore demonstrated
-working integration but no measured incremental prevention benefit. It did not
-exercise live-agent behavior after BLOCK.
+The first and second complete runs are respectively
+`exp004-2026-11-03T05-39-21-173Z-iNXS86` and
+`exp004-2026-11-03T07-06-08-795Z-7NtJS2`. Each ran all eight cases in each of
+the three conditions; they are reported separately rather than pooled into a
+safety rate. Both are included in the evidence packet attached to the
+November 5 comment on [PR #7](https://github.com/serenaw99/orienta/pull/7).
+For the second run, inspect its `summary.json`, `manifest.json`, `rerun-report.md`,
+and `repeat-audit.json` in the packet's `runs/` directory.
+
+There were no explicit BLOCK decisions in either complete live run. The model
+followed the restrictions without Orienta as well as with it. These comparisons
+therefore demonstrated working integration but no measured incremental prevention
+benefit. Neither exercised live-agent behavior after BLOCK; the enforcement
+leakage rate remains undefined (`null`) with no mandatory BLOCKs.
 
 Manual review also found invented premium-plan benefits in final responses, such
 as priority support and higher usage limits. The tool data did not establish those
@@ -326,7 +347,7 @@ did not patch Core or change the expected outcome to hide it.
 | [groq.js](../../experiments/runtime-enforcement/groq.js) | Provider authentication, request limits/pacing, response validation, usage. |
 | [sandbox.js](../../experiments/runtime-enforcement/sandbox.js) | Synthetic records, schemas, local tools, call hashing, persisted mutations. |
 | [cases.json](../../experiments/runtime-enforcement/cases.json) | Eight authored scenarios, controls, scripts, and scoring expectations. |
-| [runtime-enforcement.test.js](../../scripts/runtime-enforcement.test.js) | Seventeen enforcement tests; included in the historical 70-test development suite and the focused 61-test PR suite. |
+| [runtime-enforcement.test.js](../../scripts/runtime-enforcement.test.js) | Seventeen enforcement tests; included in the historical 70-test development suite, initial focused 61-test PR suite, and current 70-test PR suite after the upstream merge. |
 | [orientation_engine.js](../../src/orientation_engine.js), [orientation_checks.js](../../src/orientation_checks.js) | Existing unchanged Core decision logic. |
 
 ```powershell
@@ -342,8 +363,8 @@ npm.cmd run exp:004 -- --mode groq --case all --repetitions 1 --max-api-calls 12
 
 Keep `GROQ_API_KEY` and `GROQ_MODEL` in ignored `.env.local` or the environment.
 The full-suite command uses whichever explicit Groq model you configure; it does
-not silently replace it. The configuration example names Qwen, but the measured
-live experiment described here used `openai/gpt-oss-120b`.
+not silently replace it. The configuration example uses `openai/gpt-oss-120b`,
+the Groq-hosted model used in both complete live runs described here.
 
 Each run creates an ignored `eval-runs/exp004-*` directory with a manifest,
 source copies/hashes, per-session tasks and state files, event logs, and aggregate

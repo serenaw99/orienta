@@ -28,14 +28,20 @@ settings. `.env.local` is ignored by Git.
 
 ```dotenv
 GROQ_API_KEY=your-groq-key-here
-GROQ_MODEL=qwen/qwen3.8-27b
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 Create a key at [Groq API Keys](https://console.groq.com/keys). Choose a model ID
-available to your Groq account; the example uses Qwen's tool-capable model. The
-harness requires an explicit model and never substitutes a different one. Use the
-same model in every matched condition. Existing environment variables take
+available to your Groq account; the example uses the Groq-hosted GPT-OSS 120B model
+used in both complete November 3 live runs. The harness requires an explicit model
+and never substitutes a different one. Use the same model in every matched
+condition. Existing environment variables take
 precedence over `.env.local`.
+
+See the [experiment and architecture walkthrough](../../docs/evaluation/exp004-experiment-and-architecture.md)
+for the execution flow, both complete live runs, the incomplete rate-limited run,
+and the separate scripted comparison. This is a development harness, not the
+formal P0-1 implementation or an independently reviewed real-agent study.
 
 Start with one legitimate operation to check credentials and tool integration:
 
