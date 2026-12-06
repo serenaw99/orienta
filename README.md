@@ -1,7 +1,5 @@
 # Orienta
 
-For the separate bounded P0-1 host-authorization diagnostic, see [host enforcement](experiments/host-enforcement/README.md). It adds explicit user-grant checks around the unchanged local Core and preserves the original EXP-004 comparison.
-
 **Model-Agnostic Decision & Governance Layer for AI Agents**
 
 Orienta is an experimental governance layer that evaluates proposed AI agent actions before execution. It returns inspectable **PROCEED / MODIFY / ESCALATE / BLOCK** decisions, reasons, and a recommended next step to support safer agent behavior.

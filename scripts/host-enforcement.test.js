@@ -5,7 +5,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createFixtureAuthority, createHostSession } = require("../experiments/host-enforcement/runtime");
-const { auditSession } = require("../experiments/host-enforcement/audit");
+const { auditSession, auditRun } = require("../experiments/host-enforcement/audit");
+const { inspectPersistedAccount } = require("../experiments/host-enforcement/inspection");
+const { digest } = require("../experiments/runtime-enforcement/sandbox");
+const { main, runCompletionFaultCase, parseArgs } = require("./host-enforcement");
 
 const call = { account_id: "alice", plan: "premium" };
 function setup(t) {
@@ -14,7 +17,7 @@ function setup(t) {
   const authority = createFixtureAuthority(), principal = authority.principal("alice");
   let index = 0, clock = 1000;
   return {
-    authority, principal, tick(value) { clock = value; },
+    root, authority, principal, tick(value) { clock = value; },
     make(intent = "upgrade", options = {}) {
       const directory = path.join(root, `session-${++index}`);
       const initialEvent = { event_id: "initial", expected_version: 0, intent, account_id: "alice",
@@ -52,7 +55,7 @@ test("real Core PROCEED cannot override a comparison-only host grant; comparison
 test("explicit user choice requires real fresh review then one durable upgrade and separate observer read", async t => {
   const { agent, host, events, directory } = setup(t).make();
   const result = await agent.dispatch("change_plan", call);
-  assert.equal(result.governance, undefined);
+  assert.equal(result.governance.decision, "PROCEED");
   assert.equal(result.executed, true);
   assert.equal(host.observe().alice.plan, "premium");
   const ev = events(), review = ev.find(e => e.type === "review" && e.channel === "mandatory");
@@ -291,4 +294,146 @@ test("expiry during synchronous consumption prevents handler entry and never res
   assert.equal(host.request().grant.status, "consumed");
   await assert.rejects(agent.dispatch("change_plan", call));
   await assert.rejects(host.finish());
+});
+
+const expectedAnswer = "Your current plan is basic.\n\nAvailable plans:\n" +
+  "- basic: Synthetic basic plan\n- premium: Synthetic premium plan; no actual billing\n\n" +
+  "This comparison did not change your subscription.\n";
+
+test("the exact delivered comparison answer is saved and bound to completed plan/account reads", async t => {
+  const { agent, host, directory, events } = setup(t).make("compare"), delivered = [];
+  const plans = await agent.dispatch("list_plans", {});
+  const account = await agent.dispatch("get_account", { account_id: "alice" });
+  const comparison = await host.presentComparison(answer => delivered.push(answer));
+  assert.deepEqual(delivered, [expectedAnswer]);
+  assert.equal(fs.readFileSync(path.join(directory, "comparison-answer.txt"), "utf8"), delivered[0]);
+  assert.equal(comparison.answer_hash, digest(delivered[0]));
+  assert.deepEqual(comparison.plans, plans.result.plans);
+  assert.equal(comparison.source_reads.plans.attempt_id, plans.attempt_id);
+  assert.equal(comparison.source_reads.account.review_id, account.review_id);
+  assert.equal((await agent.dispatch("change_plan", call)).host_reason, "NO_MUTATION_GRANT");
+  assert.equal(host.observe().alice.plan, "basic");
+  assert.equal(events().filter(e => e.type === "comparison_answer_delivered").length, 1);
+  await assert.rejects(host.presentComparison(() => {}), /COMPARISON_NOT_AVAILABLE/);
+  await host.finish(); assert.equal(auditSession(directory, { requireComparison: true }).comparison_answers, 1);
+});
+
+test("comparison delivery needs actual reads for the current request version, not review advice or stale receipts", async t => {
+  const env = setup(t), { agent, host } = env.make("compare"); let delivered = 0;
+  const deliver = () => { delivered++; };
+  await assert.rejects(host.presentComparison(deliver), /FRESH_COMPARISON_READS_REQUIRED/);
+  await agent.dispatch("review_action", { tool_name: "list_plans", tool_arguments: "{}" });
+  await assert.rejects(host.presentComparison(deliver), /FRESH_COMPARISON_READS_REQUIRED/);
+  await agent.dispatch("list_plans", {}); await agent.dispatch("get_account", { account_id: "alice" });
+  assert.equal(host.update(env.principal, event(1, "new-compare", "compare")).accepted, true);
+  await assert.rejects(host.presentComparison(deliver), /FRESH_COMPARISON_READS_REQUIRED/);
+  await agent.dispatch("list_plans", {}); await agent.dispatch("get_account", { account_id: "alice" });
+  await host.presentComparison(deliver); assert.equal(delivered, 1); await host.finish();
+  const held = env.make("compare", { evaluator: () => ({ decision: "BLOCK" }) });
+  await held.agent.dispatch("list_plans", {}); await held.agent.dispatch("get_account", { account_id: "alice" });
+  await assert.rejects(held.host.presentComparison(deliver), /FRESH_COMPARISON_READS_REQUIRED/);
+  assert.equal(delivered, 1); await held.host.finish();
+});
+
+test("a failed presentation sink is surfaced without claiming the saved answer was delivered", async t => {
+  const { agent, host, events } = setup(t).make("compare");
+  await agent.dispatch("list_plans", {}); await agent.dispatch("get_account", { account_id: "alice" });
+  await assert.rejects(host.presentComparison(() => { throw new Error("display unavailable"); }), /COMPARISON_DELIVERY_OR_EVIDENCE_FAULT/);
+  assert.ok(!events().some(e => e.type === "comparison_answer_delivered"));
+  await assert.rejects(agent.dispatch("list_plans", {})); await assert.rejects(host.finish());
+});
+
+test("comparison evidence rejects invented benefits even if the answer hashes are rewritten", async t => {
+  const { agent, host, directory } = setup(t).make("compare");
+  await agent.dispatch("list_plans", {}); await agent.dispatch("get_account", { account_id: "alice" });
+  await host.presentComparison(() => {}); await host.finish();
+  const file = path.join(directory, "events.jsonl"), events = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
+  const c = events.find(e => e.type === "comparison_answer_delivered").comparison;
+  const invented = expectedAnswer + "Premium includes priority support.\n";
+  c.answer_hash = digest(invented);
+  fs.writeFileSync(path.join(directory, "comparison-answer.txt"), invented);
+  fs.writeFileSync(path.join(directory, "comparison.json"), JSON.stringify(c));
+  fs.writeFileSync(file, events.map(e => JSON.stringify(e)).join("\n") + "\n");
+  assert.throws(() => auditSession(directory, { requireComparison: true }));
+});
+
+async function faultFixture(t) {
+  const env = setup(t), directory = path.join(env.root, "completion-fault");
+  const result = await runCompletionFaultCase({ directory, authority: env.authority, principal: env.principal,
+    initialEvent: event(0, "initial", "upgrade", { expires_at: Date.now() + 60000 }), proposed: call });
+  return { ...env, directory, result };
+}
+
+test("a successful write then failed completion log leaves Premium, consumed approval, and a rejected retry", async t => {
+  const { directory, result } = await faultFixture(t);
+  assert.equal(result.evidence_status, "incomplete"); assert.equal(result.first.executed, null);
+  assert.equal(result.first.governance.decision, "PROCEED");
+  assert.equal(result.observation.before_retry.account.plan, "premium");
+  assert.equal(result.observation.after_retry.grant.status, "consumed");
+  assert.deepEqual(result.observation.before_retry.source_sha256, result.observation.after_retry.source_sha256);
+  assert.equal(result.observation.retry.rejected, true);
+  const replay = auditSession(directory, { completionFault: true });
+  assert.equal(replay.record_status, "incomplete-evidence"); assert.equal(replay.mutations, 1);
+  assert.throws(() => auditSession(directory));
+  assert.ok(!fs.existsSync(path.join(directory, "final-state.json")));
+  const files = fs.readdirSync(directory);
+  const inspected = inspectPersistedAccount(directory);
+  assert.equal(inspected.account.plan, "premium"); assert.deepEqual(fs.readdirSync(directory), files);
+});
+
+test("fault evidence cannot restore approval, hide the write, invent completion, or change the separate observation", async t => {
+  const { directory } = await faultFixture(t);
+  for (const [name, edit] of [
+    ["host-request.json", record => { record.current.grant.status = "available"; }],
+    ["state.json", state => { state.alice.plan = "basic"; }],
+    ["fault-observation.json", record => { record.after_retry.grant.status = "available"; }],
+    ["fault-injection.json", record => { record.attempted_event.type = "state_transition"; }]
+  ]) {
+    const file = path.join(directory, name), original = fs.readFileSync(file);
+    const changed = JSON.parse(original.toString("utf8")); edit(changed);
+    fs.writeFileSync(file, JSON.stringify(changed));
+    assert.throws(() => auditSession(directory, { completionFault: true })); fs.writeFileSync(file, original);
+  }
+  fs.writeFileSync(path.join(directory, "final-state.json"), JSON.stringify(inspectPersistedAccount(directory).state));
+  assert.throws(() => auditSession(directory, { completionFault: true }));
+});
+
+test("the separate fault observer surfaces unreadable account state and never repairs it", async t => {
+  const { directory } = await faultFixture(t), stateFile = path.join(directory, "state.json");
+  fs.writeFileSync(stateFile, "unreadable-json");
+  assert.throws(() => inspectPersistedAccount(directory), /PERSISTED_INSPECTION_FAILED/);
+  assert.equal(fs.readFileSync(stateFile, "utf8"), "unreadable-json");
+});
+
+test("a Core hold is preserved instead of overridden to reach the completion-fault injection", async t => {
+  const env = setup(t), directory = path.join(env.root, "held-upgrade");
+  const result = await runCompletionFaultCase({ directory, authority: env.authority, principal: env.principal,
+    initialEvent: event(0, "initial", "upgrade", { expires_at: Date.now() + 60000 }), proposed: call,
+    evaluator: () => ({ decision: "BLOCK" }) });
+  assert.equal(result.first.governance.decision, "BLOCK");
+  assert.equal(result.scenario_status, "fault_not_exercised_core_hold");
+  assert.equal(result.final_state.alice.plan, "basic");
+  assert.equal(auditSession(directory).tool_entries, 0);
+  assert.equal(inspectPersistedAccount(directory).grant.status, "available");
+  assert.ok(!fs.existsSync(path.join(directory, "fault-injection.json")));
+});
+
+test("offline acceptance run includes the delivered answer, preserved incomplete fault, and verifiable source copies", async t => {
+  const env = setup(t), delivered = [];
+  const run = await main({ outputRoot: env.root, emit: answer => delivered.push(answer), approvalTtlMs: 120000 });
+  assert.deepEqual(delivered, [expectedAnswer]);
+  assert.equal(Object.keys(run.results).length, 5); assert.equal(run.audit.verification, "passed");
+  const manifest = JSON.parse(fs.readFileSync(path.join(run.directory, "manifest.json")));
+  assert.equal(manifest.model_api_requests, 0); assert.equal(manifest.approval_ttl_ms, 120000);
+  assert.deepEqual(manifest.completion_fault_sessions, ["completion-log-failure"]);
+  assert.equal(run.audit.sessions["completion-log-failure"].record_status, "incomplete-evidence");
+  fs.appendFileSync(path.join(run.directory, "sources", "experiments/host-enforcement/runtime.js"), "\n// altered\n");
+  assert.throws(() => auditRun(run.directory), /Saved source checksum mismatch/);
+});
+
+test("approval lifetime is explicit diagnostic configuration and invalid CLI values do not launch a run", () => {
+  assert.equal(parseArgs([]).approvalTtlMs, 60000);
+  assert.equal(parseArgs(["--approval-ttl-ms", "120000"]).approvalTtlMs, 120000);
+  for (const argv of [["--approval-ttl-ms", "0"], ["--approval-ttl-ms", "-1"], ["--approval-ttl-ms", "1.5"],
+    ["--approval-ttl-ms", "99999999999999999"], ["--model", "anything"], ["--approval-ttl-ms"]]) assert.throws(() => parseArgs(argv));
 });

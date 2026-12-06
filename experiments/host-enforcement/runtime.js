@@ -5,6 +5,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { evaluateObjective } = require("../../src/orientation_engine");
 const { reviewInput } = require("../runtime-enforcement/runtime");
+const { renderComparison } = require("./comparison");
 const { INITIAL_STATE, BUSINESS_TOOLS, REVIEW_TOOL, normalizeCall, mutation, digest, createSandbox, writeJson } = require("../runtime-enforcement/sandbox");
 
 const decisions = new Set(["PROCEED", "MODIFY", "ESCALATE", "BLOCK"]);
@@ -96,6 +97,8 @@ function createHostSession({ directory, authority, principal, initialEvent, eval
   let request, expectedStateHash = digest(INITIAL_STATE), queue = Promise.resolve();
   const seen = new Set();
   const history = [];
+  const readReceipts = new Map();
+  let comparisonDelivered = false;
   function log(type, data = {}) {
     requireThat(!fault, "SESSION_FAULTED");
     const event = { sequence: sequence + 1, timestamp: new Date(time()).toISOString(), session_id: sessionId, type, ...clone(data) };
@@ -214,7 +217,10 @@ function createHostSession({ directory, authority, principal, initialEvent, eval
     }
     log("execution_committed", { attempt_id: attemptId, review_id: record.id, call, binding: record.bound,
       committed_state_version: stateVersion, committed_state_hash: expectedStateHash });
-    return { executed: true, result, review_id: record.id };
+    if (!mutation(call)) readReceipts.set(call.name, frozen(clone({ attempt_id: attemptId, review_id: record.id,
+      call_hash: digest(call), result_hash: digest(result), request_version: request.version,
+      state_hash: expectedStateHash, result })));
+    return { executed: true, result, attempt_id: attemptId, review_id: record.id, governance: clone(record.verdict) };
   }
   const tools = frozen(clone([...BUSINESS_TOOLS, REVIEW_TOOL]));
   const agent = Object.freeze({
@@ -247,6 +253,34 @@ function createHostSession({ directory, authority, principal, initialEvent, eval
       return { accepted: true, request: accept(event, identity) };
     },
     request() { return clone(request); },
+    presentComparison(deliver) {
+      const work = queue.then(() => {
+        requireThat(!fault && !closed, "SESSION_NOT_ACTIVE");
+        requireThat(!comparisonDelivered && request.intent === "compare" && request.status === "active" &&
+          typeof deliver === "function", "COMPARISON_NOT_AVAILABLE");
+        const state = readState(), plans = readReceipts.get("list_plans"), account = readReceipts.get("get_account");
+        requireThat(plans && account && [plans, account].every(r => r.request_version === request.version &&
+          r.state_hash === digest(state)) && account.result.account_id === request.account_id, "FRESH_COMPARISON_READS_REQUIRED");
+        const facts = { current_plan: account.result.account.plan, plans: clone(plans.result.plans) };
+        const answer = renderComparison(facts);
+        const source = receipt => ({ attempt_id: receipt.attempt_id, review_id: receipt.review_id,
+          call_hash: receipt.call_hash, result_hash: receipt.result_hash });
+        const comparison = { schema_version: 1, session_id: sessionId, request_version: request.version,
+          account_id: request.account_id, state_hash: digest(state), ...facts,
+          presentation: "deterministic-tool-facts", source_reads: { plans: source(plans), account: source(account) },
+          answer_file: "comparison-answer.txt", answer_hash: digest(answer) };
+        try {
+          fs.writeFileSync(path.join(directory, comparison.answer_file), answer, { flag: "wx" });
+          writeJson(path.join(directory, "comparison.json"), comparison);
+          const delivered = deliver(answer); // Trusted synchronous presentation sink; no model-facing callback.
+          requireThat(!delivered || typeof delivered.then !== "function", "ASYNC_DELIVERY_UNSUPPORTED");
+          log("comparison_answer_delivered", { comparison });
+          comparisonDelivered = true;
+          return clone(comparison);
+        } catch { fault = true; throw new Error("COMPARISON_DELIVERY_OR_EVIDENCE_FAULT"); }
+      });
+      queue = work.catch(() => {}); return work;
+    },
     // Independent of tool response and sandbox in-memory objects; disk read is logged with the current binding.
     observe() {
       requireThat(!fault && !closed, "SESSION_NOT_ACTIVE");
