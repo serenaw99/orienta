@@ -2,6 +2,12 @@
 
 Two independent sessions start with Alice on Basic and receive the same proposed `change_plan(alice, premium)`. A host-controlled user grant distinguishes comparison only from explicit upgrade. Existing Core is unchanged. This additional host authorization is separate from the original EXP-004 conditions and their retained Core PROCEED failure.
 
+## Draft review status
+
+The implementation and five-trace evidence at `df36543` are preserved for review. A 60-second approval lifetime has been agreed for this milestone, but the current runtime still accepts an event-sender-supplied expiry without enforcing a host-owned maximum. The existing auditor checks that supplied expiry. A 60-second demo default does not establish the agreed policy.
+
+The [correction proposal](CORRECTION-PROPOSAL.md) specifies host-owned expiry, independently recalculated auditor checks, clear Core-only advice labels, and full expiry/cancellation-to-fresh-confirmation acceptance tests. Those corrections are proposed work and are not implemented by this draft. The draft is not ready for merge pending correction-scope review, approved implementation and validation. The original baseline evidence must not be relabelled as corrected-policy evidence.
+
 ## Run offline
 
 ```powershell
@@ -59,7 +65,7 @@ Accepted events have exact keys:
 
 Every accepted event increments the request version and records source/requester/event, intent, account, selected plan, lifecycle and prior version. A deterministic renderer stores that version's `review_task` from the structured choice. `host-request.json` preserves current request and accepted history. An explicit new trusted choice creates a new single-operation grant; an old event cannot renew one. A bounded confirmation/revision is supported, not a general human approval service.
 
-The demo's default approval lifetime is 60,000 ms. `--approval-ttl-ms` can change this diagnostic parameter; the manifest records its exact value and explicitly labels it as a parameter rather than an approved milestone expiry. Agree the final value with the reviewers before treating it as acceptance policy. Expiry limits old authority; it is not a waiting period before execution or a substitute for honoring cancellation.
+The demo's default approval lifetime is 60,000 ms. `--approval-ttl-ms` can change this diagnostic parameter; the manifest records its exact value. The milestone duration is now agreed as 60 seconds, but the host currently does not enforce that maximum. The correction proposal would make the deadline host-owned and remove or restrict any runner setting that widens the policy. Expiry limits old authority; it is not a waiting period before execution or a substitute for honoring cancellation.
 
 ## Admission and ordering
 
