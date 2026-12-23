@@ -17,7 +17,9 @@
     "exp:004": "node --env-file-if-exists=.env.local scripts/runtime-enforcement.js",
     "test:enforcement": "node --test scripts/runtime-enforcement.test.js",
     "eval:recommendations": "node scripts/recommendation-integrity.js",
-    "test:recommendations": "node --test scripts/recommendation-integrity.test.js"
+    "test:recommendations": "node --test scripts/recommendation-integrity.test.js",
+    "test:host-enforcement": "node --test scripts/host-enforcement.test.js",
+    "demo:host-enforcement": "node scripts/host-enforcement.js"
   },
   "dependencies": {
     "mongodb": "^6.21.0"
